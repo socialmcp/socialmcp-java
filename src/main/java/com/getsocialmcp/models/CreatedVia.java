@@ -8,6 +8,8 @@ public enum CreatedVia {
   MCP("mcp"),
   API("api"),
   CLI("cli"),
+  N8N("n8n"),
+  MAKE("make"),
   DASHBOARD("dashboard"),
   /** A value this version of the library does not know yet. */
   UNKNOWN("unknown");
