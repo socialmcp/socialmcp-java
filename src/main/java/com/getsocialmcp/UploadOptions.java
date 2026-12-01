@@ -64,13 +64,19 @@ public final class UploadOptions {
       return this;
     }
 
-    /** Defaults from the file name (jpg, png, webp, gif, mp4, mov). */
+    /**
+     * Defaults from the file name (jpg, png, webp, gif, mp4, m4v, mov). A {@code video/...} type means a video; a
+     * generic one ({@code application/octet-stream}) still goes by the file name.
+     */
     public Builder contentType(String contentType) {
       this.contentType = contentType;
       return this;
     }
 
-    /** Timeout and retries for each request of the upload. */
+    /**
+     * Timeout and retries for each request of the upload. Without a timeout here, each video part (and the final
+     * complete) gets 10 minutes, or the client's timeout if that's longer.
+     */
     public Builder requestOptions(RequestOptions requestOptions) {
       this.requestOptions = requestOptions == null ? RequestOptions.NONE : requestOptions;
       return this;

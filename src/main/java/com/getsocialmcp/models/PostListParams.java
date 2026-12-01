@@ -5,7 +5,10 @@ import java.time.OffsetDateTime;
 import java.util.Arrays;
 import java.util.List;
 
-/** Which posts to list. Newest first; with {@code from} (a calendar range), earliest first. */
+/**
+ * Which posts to list. Newest first; with {@code from} (a calendar range), earliest first; with {@code updatedSince},
+ * the least recently changed first.
+ */
 public final class PostListParams extends Params {
   private PostListParams() {}
 
@@ -54,6 +57,25 @@ public final class PostListParams extends Params {
 
     public Builder to(String iso8601) {
       p.values.put("to", iso8601);
+      return this;
+    }
+
+    /**
+     * Only posts changed at or after this time, least recently changed first: catch every post that published,
+     * failed or changed since you last looked. Use the {@code updatedAt} of the last post you saw.
+     */
+    public Builder updatedSince(Instant updatedSince) {
+      p.values.put("updatedSince", iso(updatedSince));
+      return this;
+    }
+
+    public Builder updatedSince(OffsetDateTime updatedSince) {
+      p.values.put("updatedSince", iso(updatedSince));
+      return this;
+    }
+
+    public Builder updatedSince(String iso8601) {
+      p.values.put("updatedSince", iso8601);
       return this;
     }
 

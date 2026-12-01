@@ -166,7 +166,7 @@ public final class SocialMCPClient {
       return this;
     }
 
-    /** A header sent with every API request. */
+    /** A header sent with every API request. It can't replace {@code Authorization}, {@code User-Agent} or {@code X-SocialMCP-Client}. */
     public Builder defaultHeader(String name, String value) {
       defaultHeaders.put(name, value);
       return this;
@@ -184,6 +184,14 @@ public final class SocialMCPClient {
         throw new SocialMCPException(
             "No API key. Pass .apiKey(...) or set the SOCIALMCP_API_KEY environment variable. Create a key at "
                 + KEYS_URL);
+      // Checked here so a stray space or line break never reaches an error message with the key in it.
+      for (int i = 0; i < key.length(); i++) {
+        char c = key.charAt(i);
+        if (c < 0x21 || c > 0x7e)
+          throw new SocialMCPException(
+              "The API key has a character that can't be sent (a space, line break or similar). Copy it again from "
+                  + KEYS_URL);
+      }
       String url = firstSet(baseUrl, env.apply("SOCIALMCP_BASE_URL"));
       url = (url == null ? DEFAULT_BASE_URL : url).replaceAll("/+$", "");
       HttpClient http = httpClient != null ? httpClient : HttpClient.newBuilder().connectTimeout(timeout).build();

@@ -19,7 +19,7 @@ import java.util.stream.StreamSupport;
  * }</pre>
  */
 public final class AutoPager<T> implements Iterable<T> {
-  /** One fetched page: its items and the cursor of the next page (null on the last). */
+  /** One fetched page: its items and the cursor of the next page (null or empty on the last). */
   static final class Page<T> {
     final List<T> items;
     final String nextCursor;
@@ -50,7 +50,8 @@ public final class AutoPager<T> implements Iterable<T> {
           Page<T> page = fetch.apply(cursor);
           current = page.items.iterator();
           cursor = page.nextCursor;
-          last = cursor == null;
+          // A null or empty cursor means this was the last page.
+          last = cursor == null || cursor.isEmpty();
         }
         return true;
       }

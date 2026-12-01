@@ -14,6 +14,7 @@ public class Post extends ApiObject {
   private String slotAt;
   private String splitFrom;
   private String publishedAt;
+  private String updatedAt;
   private CreatedVia createdVia;
   private String createdByAgent;
   private boolean needsApproval;
@@ -55,6 +56,14 @@ public class Post extends ApiObject {
     return optInstant(publishedAt);
   }
 
+  /**
+   * The last time anything about the post changed: edited, moved, or a network's result (published, failed...).
+   * List with {@code PostListParams.builder().updatedSince(...)} to catch what changed since you last looked.
+   */
+  public Instant getUpdatedAt() {
+    return instant(updatedAt);
+  }
+
   public CreatedVia getCreatedVia() {
     return createdVia;
   }
@@ -75,6 +84,6 @@ public class Post extends ApiObject {
 
   @Override
   public String toString() {
-    return getClass().getSimpleName() + "{id=" + id + ", status=" + status + ", scheduledAt=" + scheduledAt + ", targets=" + getTargets() + "}";
+    return getClass().getSimpleName() + "{id=" + id + ", status=" + status + ", scheduledAt=" + scheduledAt + ", updatedAt=" + updatedAt + ", targets=" + getTargets() + "}";
   }
 }

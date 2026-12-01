@@ -116,10 +116,10 @@ final class Transport {
     for (int attempt = 0; ; attempt++) {
       HttpRequest.Builder b = HttpRequest.newBuilder(uri).timeout(t).header("Accept", "application/json");
       if (req.absoluteUrl == null) {
+        defaultHeaders.forEach(b::setHeader);
+        // The SDK's own headers always win over default headers, whatever their case.
         b.setHeader("User-Agent", "socialmcp-java/" + SocialMCPClient.VERSION);
         b.setHeader("X-SocialMCP-Client", "java/" + SocialMCPClient.VERSION);
-        // Your own headers replace the client's (like User-Agent), never the API key.
-        defaultHeaders.forEach(b::setHeader);
         b.setHeader("Authorization", "Bearer " + apiKey);
       }
       if (req.contentType != null) b.header("Content-Type", req.contentType);
@@ -224,7 +224,10 @@ final class Transport {
     if (v == null || v.isBlank()) return null;
     long ms;
     try {
-      ms = (long) (Double.parseDouble(v.trim()) * 1000);
+      double seconds = Double.parseDouble(v.trim());
+      // NaN or Infinity: not a real wait, so back off as usual.
+      if (!Double.isFinite(seconds)) return null;
+      ms = (long) (seconds * 1000);
     } catch (NumberFormatException notSeconds) {
       try {
         ms = ZonedDateTime.parse(v.trim(), DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - System.currentTimeMillis();

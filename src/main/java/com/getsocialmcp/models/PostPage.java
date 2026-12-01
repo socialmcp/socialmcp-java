@@ -16,10 +16,10 @@ public final class PostPage extends ApiObject {
 
   /** Pass to {@code PostListParams.builder().cursor(...)} for the next page. Empty on the last page. */
   public Optional<String> getNextCursor() {
-    return Optional.ofNullable(nextCursor);
+    return nextCursor == null || nextCursor.isEmpty() ? Optional.empty() : Optional.of(nextCursor);
   }
 
   public boolean hasNextPage() {
-    return nextCursor != null;
+    return getNextCursor().isPresent();
   }
 }

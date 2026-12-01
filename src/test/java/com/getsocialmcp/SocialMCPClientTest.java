@@ -142,19 +142,23 @@ class SocialMCPClientTest {
     }
 
     @Test
-    void defaultHeadersReplaceTheClientsOwnButNeverTheApiKey() {
+    void theClientsOwnHeadersWinOverDefaultHeadersWhateverTheirCase() {
       api.on("GET", "/api/v1/me", reply(Map.of()));
       SocialMCPClient c =
           SocialMCPClient.builder()
               .apiKey("k")
               .baseUrl(api.url)
-              .defaultHeader("User-Agent", "my-app/1.0")
+              .defaultHeader("user-agent", "my-app/1.0")
+              .defaultHeader("X-SOCIALMCP-CLIENT", "other/1")
               .defaultHeader("Authorization", "Bearer other")
+              .defaultHeader("X-Trace", "abc")
               .build();
       c.me();
       FakeApi.Seen s = api.seen.get(0);
-      assertEquals(List.of("my-app/1.0"), s.headers.get("User-Agent"));
+      assertEquals(List.of("socialmcp-java/" + SocialMCPClient.VERSION), s.headers.get("User-Agent"));
+      assertEquals(List.of("java/" + SocialMCPClient.VERSION), s.headers.get("X-SocialMCP-Client"));
       assertEquals(List.of("Bearer k"), s.headers.get("Authorization"));
+      assertEquals(List.of("abc"), s.headers.get("X-Trace"));
     }
 
     @Test
@@ -164,6 +168,17 @@ class SocialMCPClientTest {
       assertFalse(b.toString().contains("smcp_secret_key"));
       assertFalse(c.toString().contains("smcp_secret_key"));
       assertFalse(c.posts().toString().contains("smcp_secret_key"));
+    }
+
+    @Test
+    void refusesAnApiKeyWithALineBreakWithoutShowingIt() {
+      // A key pasted with its line break: the HttpClient's own error would print the header, key and all.
+      SocialMCPException e =
+          assertThrows(
+              SocialMCPException.class, () -> SocialMCPClient.builder().apiKey("smcp_secret_key\n").baseUrl(api.url).build().me());
+      assertFalse(e.getMessage().contains("smcp_secret_key"), e.getMessage());
+      assertTrue(e.getMessage().contains("section=developers"), e.getMessage());
+      assertTrue(api.seen.isEmpty());
     }
   }
 
@@ -415,6 +430,67 @@ class SocialMCPClientTest {
     }
 
     @Test
+    void listsPostsChangedSinceATimeAndListAllKeepsTheFilterOnEveryPage() {
+      api.on(
+          "GET",
+          "/api/v1/posts",
+          (s, ex) -> {
+            Map<String, Object> page = new java.util.LinkedHashMap<>();
+            boolean second = s.query.contains("cursor=c2");
+            page.put("posts", List.of(post("id", second ? "b" : "a", "updatedAt", second ? "2030-01-01T09:45:00.000Z" : "2030-01-01T09:30:00.000Z")));
+            page.put("nextCursor", second ? null : "c2");
+            FakeApi.send(ex, 200, page);
+          });
+
+      PostListParams params =
+          PostListParams.builder().updatedSince(java.time.OffsetDateTime.of(2030, 1, 1, 10, 0, 0, 0, ZoneOffset.ofHours(1))).limit(1).build();
+      List<Post> posts = client.posts().listAll(params).stream().collect(Collectors.toList());
+      assertEquals(List.of("a", "b"), posts.stream().map(Post::getId).collect(Collectors.toList()));
+      assertEquals(Instant.parse("2030-01-01T09:30:00Z"), posts.get(0).getUpdatedAt());
+      assertEquals(
+          List.of("updatedSince=2030-01-01T09%3A00%3A00Z&limit=1", "updatedSince=2030-01-01T09%3A00%3A00Z&limit=1&cursor=c2"),
+          api.seen.stream().map(s -> s.query).collect(Collectors.toList()));
+
+      api.seen.clear();
+      client.posts().list(PostListParams.builder().updatedSince(Instant.parse("2030-01-01T09:00:00.250Z")).build());
+      client.posts().list(PostListParams.builder().updatedSince("2030-01-01T09:00:00Z").build());
+      assertEquals(
+          List.of("updatedSince=2030-01-01T09%3A00%3A00.250Z", "updatedSince=2030-01-01T09%3A00%3A00Z"),
+          api.seen.stream().map(s -> s.query).collect(Collectors.toList()));
+    }
+
+    @Test
+    void stopsPagingOnAnEmptyNextCursor() {
+      api.on(
+          "GET",
+          "/api/v1/posts",
+          (s, ex) -> {
+            Map<String, Object> page = new java.util.LinkedHashMap<>();
+            boolean again = s.query != null && s.query.contains("cursor=");
+            page.put("posts", List.of(post("id", again ? "asked-again" : "a")));
+            page.put("nextCursor", again ? null : "");
+            FakeApi.send(ex, 200, page);
+          });
+      com.getsocialmcp.models.PostPage page = client.posts().list();
+      assertFalse(page.hasNextPage());
+      assertFalse(page.getNextCursor().isPresent());
+      api.seen.clear();
+      assertEquals(List.of("a"), client.posts().listAll().stream().map(Post::getId).collect(Collectors.toList()));
+      assertEquals(1, api.seen.size());
+    }
+
+    @Test
+    void readsPostsMadeWithTheCliN8nAndMake() {
+      api.on(
+          "GET",
+          "/api/v1/posts",
+          reply(Map.of("posts", List.of(post("createdVia", "cli"), post("createdVia", "n8n"), post("createdVia", "make")))));
+      assertEquals(
+          List.of(com.getsocialmcp.models.CreatedVia.CLI, com.getsocialmcp.models.CreatedVia.N8N, com.getsocialmcp.models.CreatedVia.MAKE),
+          client.posts().list().getPosts().stream().map(Post::getCreatedVia).collect(Collectors.toList()));
+    }
+
+    @Test
     void partsAreImmutableValues() {
       Part p = Part.of("Hi", "med_1");
       assertThrows(UnsupportedOperationException.class, () -> p.getMediaIds().add("x"));
@@ -477,6 +553,14 @@ class SocialMCPClientTest {
     }
 
     @Test
+    void aSuccessfulAnswerThatIsNotJsonIsASocialMCPExceptionAndIsNotRetried() {
+      api.on("GET", "/api/v1/me", (s, ex) -> FakeApi.sendText(ex, 200, "<html>Sign in to the Wi-Fi</html>"));
+      SocialMCPException e = assertThrows(SocialMCPException.class, () -> client.me());
+      assertFalse(e instanceof ApiException, e.getClass().getName());
+      assertEquals(1, api.seen.size());
+    }
+
+    @Test
     void keepsTheClassHierarchy() {
       assertTrue(ApiException.class.isAssignableFrom(RateLimitException.class));
       assertTrue(SocialMCPException.class.isAssignableFrom(ApiException.class));
@@ -510,6 +594,17 @@ class SocialMCPClientTest {
     }
 
     @Test
+    void aRetryAfterThatIsNotAFiniteNumberFallsBackToBackoff() {
+      api.on("GET", "/api/v1/me", reply(503, error("busy", "Busy"), "Retry-After", "NaN"), 1);
+      api.on("GET", "/api/v1/me", reply(Map.of()));
+      long started = System.nanoTime();
+      client.me();
+      long ms = (System.nanoTime() - started) / 1_000_000;
+      assertTrue(ms >= 350, "waited the first backoff (375-500 ms), not 0: " + ms);
+      assertEquals(2, api.seen.size());
+    }
+
+    @Test
     void readsRetryAfterAsSecondsOrAnHttpDateCappedAt60Seconds() {
       assertEquals(2000L, Transport.retryAfter(headers("2")));
       assertEquals(60_000L, Transport.retryAfter(headers("3600")));
@@ -517,6 +612,9 @@ class SocialMCPClientTest {
       long ms = Transport.retryAfter(headers(inTenSeconds));
       assertTrue(ms > 8000 && ms <= 10_000, "was " + ms);
       assertNull(Transport.retryAfter(headers("soon")));
+      assertNull(Transport.retryAfter(headers("NaN")));
+      assertNull(Transport.retryAfter(headers("Infinity")));
+      assertNull(Transport.retryAfter(headers("-Infinity")));
       for (int attempt = 0; attempt < 8; attempt++) {
         long b = Transport.backoff(attempt);
         double base = Math.min(500 * Math.pow(2, attempt), 8000);
@@ -733,6 +831,95 @@ class SocialMCPClientTest {
           assertThrows(SocialMCPException.class, () -> client.media().upload(new byte[0], UploadOptions.builder().filename("dot.png").build()));
       assertTrue(fromMemory.getMessage().contains("dot.png is empty"), fromMemory.getMessage());
       assertTrue(api.seen.isEmpty(), "nothing was sent");
+    }
+
+    @Test
+    void aGenericContentTypeFallsBackToTheFileExtension() {
+      int size = 25;
+      byte[] bytes = new byte[size];
+      for (int i = 0; i < size; i++) bytes[i] = (byte) (200 + i);
+      videoRoutes(size);
+      Media video =
+          client.media().upload(bytes, UploadOptions.builder().filename("demo.mp4").contentType("application/octet-stream").alt("Demo").build());
+      assertEquals("med_vid", video.getId());
+      assertVideoFlow(bytes);
+
+      api.seen.clear();
+      api.on("POST", "/api/v1/media", reply(201, Map.of("id", "med_img", "mime", "image/png", "size", 4)));
+      byte[] png = {(byte) 0x89, 0x50, 0x4e, 0x47};
+      client.media().upload(png, UploadOptions.builder().filename("logo.png").contentType("binary/octet-stream").build());
+      assertTrue(api.seen.get(0).text().contains("Content-Type: image/png"), api.seen.get(0).text());
+
+      // An explicit video type means a video, whatever the name.
+      api.seen.clear();
+      client.media().upload(bytes, UploadOptions.builder().filename("clip.bin").contentType("Video/MP4").alt("Demo").build());
+      assertEquals(
+          List.of("POST /api/v1/uploads", "PUT /u/upl_1/parts/1", "PUT /u/upl_1/parts/2", "PUT /u/upl_1/parts/3", "POST /u/upl_1/complete"),
+          api.seen.stream().map(FakeApi.Seen::call).collect(Collectors.toList()));
+    }
+
+    @Test
+    void refusesAnUploadLinkThatDoesNotFitTheFileBeforeSendingAnyPart() {
+      byte[] bytes = new byte[25];
+      List<Map<String, Object>> badLinks =
+          List.of(
+              Map.of("size", 24, "partSize", 10, "parts", 3),
+              Map.of("size", 25, "partSize", 10, "parts", 2),
+              Map.of("size", 25, "partSize", 0, "parts", 3));
+      for (Map<String, Object> bad : badLinks) {
+        Map<String, Object> link = new java.util.LinkedHashMap<>(bad);
+        link.put("id", "upl_1");
+        link.put("mediaId", "med_vid");
+        link.put("uploadUrl", api.origin + "/u/upl_1");
+        link.put("expiresAt", "2030-01-01T00:00:00Z");
+        api.on("POST", "/api/v1/uploads", reply(201, link), 1);
+        SocialMCPException e =
+            assertThrows(SocialMCPException.class, () -> client.media().upload(bytes, UploadOptions.builder().filename("demo.mp4").build()));
+        assertFalse(e instanceof ApiException, e.toString());
+        assertTrue(e.getMessage().contains("doesn't fit this file (25 bytes)"), e.getMessage());
+      }
+      assertTrue(api.requests("PUT").isEmpty());
+      assertEquals(List.of("/api/v1/uploads", "/api/v1/uploads", "/api/v1/uploads"), api.requests("POST").stream().map(r -> r.path).collect(Collectors.toList()));
+    }
+
+    @Test
+    void givesEachVideoPartTenMinutesUnlessTheUploadSetsATimeout() {
+      FakeApi.Handler slow =
+          (s, ex) -> {
+            try {
+              Thread.sleep(800);
+            } catch (InterruptedException ignored) {
+              Thread.currentThread().interrupt();
+            }
+            FakeApi.send(ex, 200, Map.of("id", "med_vid", "mime", "video/mp4", "size", 5));
+          };
+      api.on(
+          "POST",
+          "/api/v1/uploads",
+          reply(201, Map.of("id", "upl_1", "mediaId", "med_vid", "size", 5, "partSize", 10, "parts", 1, "uploadUrl", api.origin + "/u/upl_1", "expiresAt", "2030-01-01T00:00:00Z")));
+      api.on("PUT", "/u/upl_1/parts/1", slow);
+      api.on("POST", "/u/upl_1/complete", slow);
+      SocialMCPClient quick = SocialMCPClient.builder().apiKey("k").baseUrl(api.url).timeout(Duration.ofMillis(300)).maxRetries(0).build();
+      byte[] bytes = {1, 2, 3, 4, 5};
+
+      // The client's 300 ms is for API calls; a part on a slow connection gets 10 minutes.
+      assertEquals("med_vid", quick.media().upload(bytes, UploadOptions.builder().filename("demo.mp4").build()).getId());
+
+      // A timeout set for this upload is kept as it is.
+      UploadOptions strict =
+          UploadOptions.builder().filename("demo.mp4").requestOptions(RequestOptions.builder().timeout(Duration.ofMillis(300)).build()).build();
+      assertThrows(ApiTimeoutException.class, () -> quick.media().upload(bytes, strict));
+    }
+
+    @Test
+    void anUploadLinkNeverShowsAsText() {
+      api.on(
+          "POST",
+          "/api/v1/uploads",
+          reply(201, Map.of("id", "upl_1", "mediaId", "med_vid", "size", 5, "partSize", 10, "parts", 1, "uploadUrl", "https://up.example/secret-link", "expiresAt", "2030-01-01T00:00:00Z")));
+      com.getsocialmcp.models.Upload up = client.uploads().create(com.getsocialmcp.models.UploadCreateParams.builder().size(5).build());
+      assertEquals("https://up.example/secret-link", up.getUploadUrl());
+      assertFalse(up.toString().contains("secret-link"), up.toString());
     }
 
     @Test

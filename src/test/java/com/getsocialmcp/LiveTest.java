@@ -83,8 +83,21 @@ class LiveTest {
       CreatedPost repeat = client.posts().create(again);
       assertEquals(first.getId(), repeat.getId());
 
+      Instant beforeEdit = Instant.now().minusSeconds(1);
       Post edited = client.posts().update(created.getId(), PostUpdateParams.builder().text("SDK live test, edited").build());
       assertEquals("SDK live test, edited", edited.getParts().get(0).getText());
+      assertFalse(edited.getUpdatedAt().isBefore(beforeEdit), "updatedAt " + edited.getUpdatedAt() + " is the edit");
+
+      // What changed since just before the edit includes the edited post, least recently changed first.
+      List<Post> changed = new ArrayList<>();
+      for (Post p : client.posts().listAll(PostListParams.builder().updatedSince(beforeEdit).limit(1).build())) changed.add(p);
+      List<String> changedIds = new ArrayList<>();
+      for (int i = 0; i < changed.size(); i++) {
+        changedIds.add(changed.get(i).getId());
+        assertFalse(changed.get(i).getUpdatedAt().isBefore(beforeEdit));
+        if (i > 0) assertFalse(changed.get(i).getUpdatedAt().isBefore(changed.get(i - 1).getUpdatedAt()), "oldest change first");
+      }
+      assertTrue(changedIds.contains(created.getId()), changedIds.toString());
 
       List<String> found = new ArrayList<>();
       PostListParams range =

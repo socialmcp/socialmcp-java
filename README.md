@@ -139,6 +139,12 @@ for (Post post : client.posts().listAll(PostListParams.builder().status(PostStat
 
 // Or as a Stream
 List<String> ids = client.posts().listAll().stream().limit(200).map(Post::getId).collect(Collectors.toList());
+
+// Catch every post that published or failed since you last checked (oldest change first)
+for (Post post : client.posts().listAll(PostListParams.builder().updatedSince(lastChecked).build())) {
+  System.out.println(post.getId() + ": " + post.getStatus());
+  lastChecked = post.getUpdatedAt();
+}
 ```
 
 ### Edit, cancel, delete

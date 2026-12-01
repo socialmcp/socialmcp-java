@@ -17,17 +17,25 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /** Images and videos for posts. */
 public final class MediaService {
   /** Images up to this size go in one request; anything bigger goes through an upload link. */
   static final long IMAGE_LIMIT = 5L * 1024 * 1024;
+
+  /** How long each video part (and complete) may take, unless the client's timeout is longer. */
+  static final Duration PART_TIMEOUT = Duration.ofMinutes(10);
+
+  /** Content types that say nothing about the file: the extension decides. */
+  private static final Set<String> GENERIC_TYPES = Set.of("", "application/octet-stream", "binary/octet-stream");
 
   private static final Map<String, String> TYPES =
       Map.of(
@@ -130,9 +138,9 @@ public final class MediaService {
 
   private Media upload(Source src, String name, UploadOptions options) {
     if (src.size() == 0) throw new SocialMCPException(name + " is empty (0 bytes): there is nothing to upload.");
-    String type = options.getContentType().orElseGet(() -> typeOf(name));
+    String type = options.getContentType().filter(c -> !isGeneric(c)).orElseGet(() -> typeOf(name));
     RequestOptions ro = options.getRequestOptions();
-    if (!type.startsWith("video/") && src.size() <= IMAGE_LIMIT) {
+    if (!type.toLowerCase(Locale.ROOT).startsWith("video/") && src.size() <= IMAGE_LIMIT) {
       String boundary = "socialmcp-" + UUID.randomUUID();
       byte[] body = multipart(boundary, name, type.isEmpty() ? "application/octet-stream" : type, src.readAll(), options.getAlt().orElse(null));
       Transport.Req req = new Transport.Req("POST", "/media");
@@ -144,6 +152,10 @@ public final class MediaService {
     UploadCreateParams.Builder start = UploadCreateParams.builder().size(src.size());
     options.getAlt().ifPresent(start::alt);
     Upload up = uploads.create(start.build(), ro);
+    checkFits(up, src.size());
+    // Sending a part takes as long as the connection needs: unless you set a timeout for this upload, each part
+    // (and complete, which puts the video together) gets 10 minutes, or the client's timeout if that's longer.
+    RequestOptions partOptions = ro.getTimeout().isPresent() ? ro : ro.withTimeout(max(t.timeout, PART_TIMEOUT));
     String base = up.getUploadUrl().replaceAll("/+$", "");
     for (int n = 1; n <= up.getParts(); n++) {
       long from = (n - 1) * up.getPartSize();
@@ -154,14 +166,34 @@ public final class MediaService {
       part.contentType = "application/octet-stream";
       part.body = () -> src.part(from, length, opened);
       try {
-        t.send(part, ro);
+        t.send(part, partOptions);
       } finally {
         for (InputStream in : opened) closeQuietly(in);
       }
     }
     Transport.Req complete = new Transport.Req("POST", "");
     complete.absoluteUrl = base + "/complete";
-    return t.request(complete, Media.class, ro);
+    return t.request(complete, Media.class, partOptions);
+  }
+
+  /** The upload link must be for this file: its parts have to cover it exactly, or the video would be cut or padded. */
+  private static void checkFits(Upload up, long size) {
+    boolean ok =
+        up.getSize() == size
+            && up.getPartSize() > 0
+            && up.getParts() == (size + up.getPartSize() - 1) / up.getPartSize();
+    if (!ok)
+      throw new SocialMCPException(
+          "The upload link doesn't fit this file (" + size + " bytes): it is for " + up.getSize() + " bytes in "
+              + up.getParts() + " parts of " + up.getPartSize() + ". Nothing was sent.");
+  }
+
+  private static boolean isGeneric(String contentType) {
+    return GENERIC_TYPES.contains(contentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT));
+  }
+
+  private static Duration max(Duration a, Duration b) {
+    return a.compareTo(b) >= 0 ? a : b;
   }
 
   static String typeOf(String name) {

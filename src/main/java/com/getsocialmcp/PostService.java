@@ -40,7 +40,10 @@ public final class PostService {
     return list(PostListParams.builder().build(), RequestOptions.NONE);
   }
 
-  /** One page of posts. Newest first; with {@code from} (a calendar range), earliest first. */
+  /**
+   * One page of posts. Newest first; with {@code from} (a calendar range), earliest first; with
+   * {@code updatedSince}, the least recently changed first.
+   */
   public PostPage list(PostListParams params) {
     return list(params, RequestOptions.NONE);
   }

@@ -22,6 +22,11 @@ public final class RequestOptions {
     this.maxRetries = maxRetries;
   }
 
+  /** These options with another timeout. */
+  RequestOptions withTimeout(Duration timeout) {
+    return new RequestOptions(timeout, maxRetries);
+  }
+
   public static Builder builder() {
     return new Builder();
   }
