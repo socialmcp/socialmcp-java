@@ -15,11 +15,13 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /** Images and videos for posts. */
@@ -78,6 +80,47 @@ public final class MediaService {
     Path fileName = file.getFileName();
     String name = options.getFilename().orElse(fileName == null ? "file" : fileName.toString());
     return upload(new FileSource(file, size), name, options);
+  }
+
+  /**
+   * Upload an image or video from a stream, read to its end. Set a filename (or content type) so a video is
+   * recognised. The stream is first copied to a temporary file (deleted afterwards), so a failed part can be sent
+   * again and a large video never sits in memory. The stream is not closed.
+   *
+   * <pre>{@code
+   * try (InputStream in = request.getInputStream()) {
+   *   Media video = client.media().upload(in, UploadOptions.builder().filename("demo.mp4").build());
+   * }
+   * }</pre>
+   */
+  public Media upload(InputStream stream, UploadOptions options) {
+    Objects.requireNonNull(stream, "stream");
+    Path temp;
+    try {
+      temp = Files.createTempFile("socialmcp-", ".upload");
+    } catch (IOException e) {
+      throw new UncheckedIOException("Could not make a temporary file for the upload: " + e.getMessage(), e);
+    }
+    try {
+      try {
+        Files.copy(stream, temp, StandardCopyOption.REPLACE_EXISTING);
+      } catch (IOException e) {
+        throw new UncheckedIOException("Could not read the stream: " + e.getMessage(), e);
+      }
+      long size;
+      try {
+        size = Files.size(temp);
+      } catch (IOException e) {
+        throw new UncheckedIOException("Could not read " + temp + ": " + e.getMessage(), e);
+      }
+      return upload(new FileSource(temp, size), options.getFilename().orElse("file"), options);
+    } finally {
+      try {
+        Files.deleteIfExists(temp);
+      } catch (IOException ignored) {
+        // Left in the temp folder for the system to clear.
+      }
+    }
   }
 
   /** Upload an image or video held in memory. Set a filename (or content type) so the type is known. */

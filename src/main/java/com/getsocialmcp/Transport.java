@@ -187,7 +187,11 @@ final class Transport {
     if (body.length == 0) return null;
     try {
       JsonNode node = JSON.readTree(body);
-      if (field != null) node = node.get(field);
+      if (field != null) {
+        node = node.get(field);
+        if (node == null || node.isNull())
+          throw new SocialMCPException("Could not read the response from SocialMCP: it has no \"" + field + "\" list.");
+      }
       return JSON.readerFor(type).readValue(node);
     } catch (IOException e) {
       throw new SocialMCPException("Could not read the response from SocialMCP: " + e.getMessage(), e);

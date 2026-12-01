@@ -294,6 +294,15 @@ class SocialMCPClientTest {
     }
 
     @Test
+    void reportsAnAnswerMissingItsListAsASocialMCPException() {
+      api.on("GET", "/api/v1/accounts", reply(Map.of("surprise", true)));
+      api.on("GET", "/api/v1/networks", (s, ex) -> FakeApi.sendText(ex, 200, "{\"networks\":null}"));
+      SocialMCPException e = assertThrows(SocialMCPException.class, () -> client.accounts().list());
+      assertTrue(e.getMessage().contains("\"accounts\""), e.getMessage());
+      assertThrows(SocialMCPException.class, () -> client.networks().list());
+    }
+
+    @Test
     void sendsAnEmptyListOfAccountsOrNetworksAsIsSoItIsNeverReadAsEverywhere() {
       api.on("POST", "/api/v1/posts", reply(422, error("invalid_request", "accounts: at least one")), 2);
       api.on("PUT", "/api/v1/posting-times", reply(422, error("invalid_request", "accounts: at least one")));
@@ -677,6 +686,41 @@ class SocialMCPClientTest {
       FakeApi.Seen complete = api.seen.get(api.seen.size() - 1);
       assertEquals("POST /u/upl_1/complete", complete.call());
       assertNull(complete.header("Authorization"));
+    }
+
+    @Test
+    void sendsAVideoFromAStreamInPartsAndAnImageFromAStreamAsMultipart() throws IOException {
+      int size = 25;
+      byte[] bytes = new byte[size];
+      for (int i = 0; i < size; i++) bytes[i] = (byte) (50 + i);
+      videoRoutes(size);
+      Path tmp = Path.of(System.getProperty("java.io.tmpdir"));
+      List<Path> before = spooled(tmp);
+      java.io.InputStream in = new java.io.ByteArrayInputStream(bytes);
+      Media media = client.media().upload(in, UploadOptions.builder().filename("demo.mp4").alt("Demo").build());
+      assertEquals("med_vid", media.getId());
+      assertVideoFlow(bytes); // part 2 is retried with the same bytes
+      assertEquals(before, spooled(tmp), "the temporary copy is deleted");
+
+      api.on("POST", "/api/v1/media", reply(201, Map.of("id", "med_img", "mime", "image/png", "size", 4)));
+      byte[] png = {(byte) 0x89, 0x50, 0x4e, 0x47};
+      assertEquals("med_img", client.media().upload(new java.io.ByteArrayInputStream(png), UploadOptions.builder().filename("logo.png").build()).getId());
+      FakeApi.Seen s = api.requests("POST").get(api.requests("POST").size() - 1);
+      assertTrue(s.header("Content-Type").startsWith("multipart/form-data"), s.header("Content-Type"));
+      assertTrue(s.text().contains("filename=\"logo.png\""), s.text());
+
+      SocialMCPException empty =
+          assertThrows(
+              SocialMCPException.class,
+              () -> client.media().upload(new java.io.ByteArrayInputStream(new byte[0]), UploadOptions.builder().filename("none.mp4").build()));
+      assertTrue(empty.getMessage().contains("none.mp4 is empty"), empty.getMessage());
+      assertEquals(before, spooled(tmp));
+    }
+
+    private List<Path> spooled(Path tmp) throws IOException {
+      try (java.util.stream.Stream<Path> files = Files.list(tmp)) {
+        return files.filter(f -> f.getFileName().toString().startsWith("socialmcp-")).sorted().collect(Collectors.toList());
+      }
     }
 
     @Test

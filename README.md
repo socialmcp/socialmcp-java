@@ -108,7 +108,13 @@ client.posts().create(PostCreateParams.builder()
 Media fromLink = client.media().create(MediaCreateParams.builder().url("https://example.com/launch.mp4").build());
 ```
 
-`media().upload` takes a `Path` or a `byte[]` (set `UploadOptions.builder().filename("demo.mp4")` so the type is known). Videos go up in parts read from disk as they're sent, and a part that fails is sent again.
+`media().upload` takes a `Path`, a `byte[]` or an `InputStream` (for bytes or a stream, set `UploadOptions.builder().filename("demo.mp4")` so the type is known). Videos go up in parts read from disk as they're sent, and a part that fails is sent again. A stream is first copied to a temporary file (deleted afterwards), so even a 1 GB upload from a web request never sits in memory; the stream isn't closed for you.
+
+```java
+try (InputStream in = request.getInputStream()) {
+  Media video = client.media().upload(in, UploadOptions.builder().filename("demo.mp4").alt("A 30-second tour").build());
+}
+```
 
 ### A different version for each network
 
