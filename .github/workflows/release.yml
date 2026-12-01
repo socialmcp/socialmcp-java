@@ -1,0 +1,48 @@
+name: Release
+
+# Push a tag like v0.1.0 (matching <version> in pom.xml) to publish to Maven Central through the Central Portal
+# (https://central.sonatype.com).
+#
+# One-time setup:
+#   1. On central.sonatype.com, verify the namespace com.getsocialmcp (a DNS TXT record on getsocialmcp.com).
+#   2. Generate a user token there (Account → Generate User Token) and add these repository secrets:
+#        CENTRAL_TOKEN_USERNAME   the token's username
+#        CENTRAL_TOKEN_PASSWORD   the token's password
+#   3. Make a GPG key for signing, publish its public key (gpg --keyserver keyserver.ubuntu.com --send-keys <id>),
+#      and add:
+#        GPG_PRIVATE_KEY          gpg --armor --export-secret-keys <id>
+#        GPG_PASSPHRASE           its passphrase
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+          server-id: central
+          server-username: MAVEN_CENTRAL_USERNAME
+          server-password: MAVEN_CENTRAL_PASSWORD
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          gpg-passphrase: MAVEN_GPG_PASSPHRASE
+      - name: Check the tag matches the version
+        run: |
+          version=$(mvn -B -q help:evaluate -Dexpression=project.version -DforceStdout)
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME does not match pom.xml version $version"; exit 1; }
+      - run: mvn -B -P release deploy
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
