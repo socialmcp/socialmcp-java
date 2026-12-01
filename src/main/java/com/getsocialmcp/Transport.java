@@ -38,6 +38,10 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
 
@@ -112,30 +116,49 @@ final class Transport {
     for (int attempt = 0; ; attempt++) {
       HttpRequest.Builder b = HttpRequest.newBuilder(uri).timeout(t).header("Accept", "application/json");
       if (req.absoluteUrl == null) {
-        b.header("User-Agent", "socialmcp-java/" + SocialMCPClient.VERSION);
-        b.header("X-SocialMCP-Client", "java/" + SocialMCPClient.VERSION);
-        defaultHeaders.forEach(b::header);
-        b.header("Authorization", "Bearer " + apiKey);
+        b.setHeader("User-Agent", "socialmcp-java/" + SocialMCPClient.VERSION);
+        b.setHeader("X-SocialMCP-Client", "java/" + SocialMCPClient.VERSION);
+        // Your own headers replace the client's (like User-Agent), never the API key.
+        defaultHeaders.forEach(b::setHeader);
+        b.setHeader("Authorization", "Bearer " + apiKey);
       }
       if (req.contentType != null) b.header("Content-Type", req.contentType);
       b.method(req.method, req.body == null ? HttpRequest.BodyPublishers.noBody() : req.body.get());
 
       HttpResponse<byte[]> res;
+      // The timeout covers the whole answer, body included: before Java 26 the HttpClient's own request
+      // timeout stopped once the headers arrived, so a body that stalled waited forever.
+      CompletableFuture<HttpResponse<byte[]>> pending = http.sendAsync(b.build(), HttpResponse.BodyHandlers.ofByteArray());
       try {
-        res = http.send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
-      } catch (HttpTimeoutException e) {
+        res = pending.get(t.toNanos(), TimeUnit.NANOSECONDS);
+      } catch (TimeoutException e) {
+        pending.cancel(true);
         if (attempt < retries) {
           pause(backoff(attempt));
           continue;
         }
         throw new ApiTimeoutException("Request timed out after " + t.toMillis() + " ms.", e);
-      } catch (IOException | UncheckedIOException e) {
-        if (attempt < retries) {
-          pause(backoff(attempt));
-          continue;
+      } catch (ExecutionException e) {
+        Throwable cause = e.getCause() == null ? e : e.getCause();
+        if (cause instanceof HttpTimeoutException) {
+          if (attempt < retries) {
+            pause(backoff(attempt));
+            continue;
+          }
+          throw new ApiTimeoutException("Request timed out after " + t.toMillis() + " ms.", cause);
         }
-        throw new ApiConnectionException("Could not reach SocialMCP: " + e.getMessage(), e);
+        if (cause instanceof IOException || cause instanceof UncheckedIOException) {
+          if (attempt < retries) {
+            pause(backoff(attempt));
+            continue;
+          }
+          throw new ApiConnectionException("Could not reach SocialMCP: " + cause.getMessage(), cause);
+        }
+        if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+        if (cause instanceof Error) throw (Error) cause;
+        throw new ApiConnectionException("Could not reach SocialMCP: " + cause.getMessage(), cause);
       } catch (InterruptedException e) {
+        pending.cancel(true);
         Thread.currentThread().interrupt();
         throw new ApiConnectionException("Interrupted while waiting for SocialMCP.", e);
       }

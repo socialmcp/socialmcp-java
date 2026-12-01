@@ -140,6 +140,31 @@ class SocialMCPClientTest {
       c.me();
       assertEquals("abc", api.seen.get(0).header("X-Trace"));
     }
+
+    @Test
+    void defaultHeadersReplaceTheClientsOwnButNeverTheApiKey() {
+      api.on("GET", "/api/v1/me", reply(Map.of()));
+      SocialMCPClient c =
+          SocialMCPClient.builder()
+              .apiKey("k")
+              .baseUrl(api.url)
+              .defaultHeader("User-Agent", "my-app/1.0")
+              .defaultHeader("Authorization", "Bearer other")
+              .build();
+      c.me();
+      FakeApi.Seen s = api.seen.get(0);
+      assertEquals(List.of("my-app/1.0"), s.headers.get("User-Agent"));
+      assertEquals(List.of("Bearer k"), s.headers.get("Authorization"));
+    }
+
+    @Test
+    void neverShowsTheApiKeyAsText() {
+      SocialMCPClient.Builder b = SocialMCPClient.builder().apiKey("smcp_secret_key").baseUrl(api.url);
+      SocialMCPClient c = b.build();
+      assertFalse(b.toString().contains("smcp_secret_key"));
+      assertFalse(c.toString().contains("smcp_secret_key"));
+      assertFalse(c.posts().toString().contains("smcp_secret_key"));
+    }
   }
 
   @Nested
@@ -266,6 +291,26 @@ class SocialMCPClientTest {
       api.on("PATCH", "/api/v1/settings", reply(Map.of("timezone", "UTC")));
       client.settings().update(SettingsUpdateParams.builder().defaultNetworksAll().build());
       assertJson("{\"defaultNetworks\":null}", api.seen.get(0).json);
+    }
+
+    @Test
+    void sendsAnEmptyListOfAccountsOrNetworksAsIsSoItIsNeverReadAsEverywhere() {
+      api.on("POST", "/api/v1/posts", reply(422, error("invalid_request", "accounts: at least one")), 2);
+      api.on("PUT", "/api/v1/posting-times", reply(422, error("invalid_request", "accounts: at least one")));
+      List<String> none = List.of();
+      assertThrows(UnprocessableEntityException.class, () -> client.posts().create(PostCreateParams.builder().text("Hi").accounts(none).build()));
+      assertThrows(
+          UnprocessableEntityException.class, () -> client.posts().create(PostCreateParams.builder().text("Hi").networks(List.<Network>of()).build()));
+      assertThrows(UnprocessableEntityException.class, () -> client.postingTimes().set(PostingTimesSetParams.builder().accounts(none).build()));
+      assertEquals("[]", api.seen.get(0).json.get("accounts").toString());
+      assertEquals("[]", api.seen.get(1).json.get("networks").toString());
+      assertJson("{\"times\":[],\"accounts\":[]}", api.seen.get(2).json);
+
+      // Left unset, they are left out: the API's default (your default networks, every account) applies.
+      api.on("POST", "/api/v1/posts", reply(201, post()));
+      client.posts().create(PostCreateParams.builder().text("Hi").build());
+      assertFalse(api.seen.get(3).json.has("accounts"));
+      assertFalse(api.seen.get(3).json.has("networks"));
     }
 
     @Test
@@ -530,6 +575,30 @@ class SocialMCPClientTest {
               () -> client.me(RequestOptions.builder().timeout(Duration.ofMillis(100)).maxRetries(0).build()));
       assertInstanceOf(ApiConnectionException.class, e);
     }
+
+    @Test
+    void timesOutWhenTheAnswerStartsButItsBodyNeverFinishes() {
+      // Headers arrive at once, then the body stalls. Before Java 26 the HttpClient's own request timeout
+      // stopped at the headers, so this waited forever.
+      api.on(
+          "GET",
+          "/api/v1/me",
+          (s, ex) -> {
+            ex.getResponseHeaders().set("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, 100);
+            ex.getResponseBody().write("{\"user\":".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            ex.getResponseBody().flush();
+            try {
+              Thread.sleep(5000);
+            } catch (InterruptedException ignored) {
+              Thread.currentThread().interrupt();
+            }
+          });
+      long started = System.nanoTime();
+      assertThrows(
+          ApiTimeoutException.class, () -> client.me(RequestOptions.builder().timeout(Duration.ofMillis(300)).maxRetries(0).build()));
+      assertTrue((System.nanoTime() - started) / 1_000_000 < 3000, "the timeout covers the whole answer");
+    }
   }
 
   @Nested
@@ -608,6 +677,18 @@ class SocialMCPClientTest {
       FakeApi.Seen complete = api.seen.get(api.seen.size() - 1);
       assertEquals("POST /u/upl_1/complete", complete.call());
       assertNull(complete.header("Authorization"));
+    }
+
+    @Test
+    void refusesAnEmptyFileBeforeSendingAnything() throws IOException {
+      Path video = dir.resolve("empty.mp4");
+      Files.write(video, new byte[0]);
+      SocialMCPException e = assertThrows(SocialMCPException.class, () -> client.media().upload(video));
+      assertTrue(e.getMessage().contains("empty.mp4 is empty"), e.getMessage());
+      SocialMCPException fromMemory =
+          assertThrows(SocialMCPException.class, () -> client.media().upload(new byte[0], UploadOptions.builder().filename("dot.png").build()));
+      assertTrue(fromMemory.getMessage().contains("dot.png is empty"), fromMemory.getMessage());
+      assertTrue(api.seen.isEmpty(), "nothing was sent");
     }
 
     @Test

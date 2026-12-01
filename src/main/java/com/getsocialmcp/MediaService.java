@@ -86,6 +86,7 @@ public final class MediaService {
   }
 
   private Media upload(Source src, String name, UploadOptions options) {
+    if (src.size() == 0) throw new SocialMCPException(name + " is empty (0 bytes): there is nothing to upload.");
     String type = options.getContentType().orElseGet(() -> typeOf(name));
     RequestOptions ro = options.getRequestOptions();
     if (!type.startsWith("video/") && src.size() <= IMAGE_LIMIT) {
